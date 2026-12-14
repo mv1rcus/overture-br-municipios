@@ -141,6 +141,7 @@ function leadId(raw) {
 async function auditCity(manifest, id) {
   const city = manifest.cities[id];
   const rows = await cityRows(manifest, id);
+  if (!Array.isArray(rows) || rows.length !== city.count) throw new Error(`Incomplete Overture input for ${id}`);
   const targets = [];
   for (const r of rows) {
     const website = realWebsite(r.websites);
