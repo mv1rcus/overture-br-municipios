@@ -20,25 +20,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: site-audit
+          sparse-checkout: |
+            site-audit
+            data
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Isolate untrusted site traffic from local services
-        run: |
-          sudo iptables -A OUTPUT -d 127.0.0.53/32 -p udp --dport 53 -j ACCEPT
-          sudo iptables -A OUTPUT -d 127.0.0.53/32 -p tcp --dport 53 -j ACCEPT
-          for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4; do
-            sudo iptables -A OUTPUT -d "$net" -j REJECT
-          done
-          for net in ::/96 ::ffff:0:0/96 64:ff9b::/96 fc00::/7 fe80::/10 ff00::/8; do
-            sudo ip6tables -A OUTPUT -d "$net" -j REJECT
-          done
-      - name: Audit websites
-        env:
-          AUDIT_DATA_REF: ${{ github.sha }}
-        run: node site-audit/audit.mjs --shard ${{ matrix.shard }} --shards 32 --out /tmp/audit-out
+      - name: Audit websites using the checked-out Overture snapshot
+        run: bash site-audit/with-network-isolation.sh node site-audit/audit.mjs --data data --shard ${{ matrix.shard }} --shards 32 --out /tmp/audit-out
       - name: Store city results before any screenshot work
         uses: actions/upload-artifact@v4
         with:
@@ -57,7 +47,7 @@ jobs:
         if: steps.browser.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 18
-        run: node site-audit/shots.mjs --list /tmp/audit-out/shots.json --out /tmp/audit-out
+        run: bash site-audit/with-network-isolation.sh node site-audit/shots.mjs --list /tmp/audit-out/shots.json --out /tmp/audit-out
       - name: Store available screenshots
         continue-on-error: true
         uses: actions/upload-artifact@v4
@@ -75,7 +65,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: site-audit
+          sparse-checkout: |
+            site-audit
+            data/manifest.json
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -85,10 +78,8 @@ jobs:
           path: /tmp/audit-shards
           pattern: '*-${{ github.run_id }}-*'
       - name: Validate all lots and assemble the snapshot
-        env:
-          AUDIT_DATA_REF: ${{ github.sha }}
         run: |
-          curl --fail --silent --show-error --max-time 60 --retry 2 "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${AUDIT_DATA_REF}/data/manifest.json" -o /tmp/audit-source-manifest.json
+          git show "$GITHUB_SHA:data/manifest.json" > /tmp/audit-source-manifest.json
           node site-audit/combine.mjs --in /tmp/audit-shards --out /tmp/audit-combined --expected /tmp/audit-source-manifest.json --run-id "$GITHUB_RUN_ID" --shards 32
       - uses: actions/upload-artifact@v4
         with:

@@ -19,11 +19,11 @@
  * `cnpj` já existe no JSON de saída, sempre null por enquanto.
  */
 
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { readWebsite } from './site-http.mjs';
 
-const dataRef = process.env.AUDIT_DATA_REF ?? 'main';
-if (!/^(main|[0-9a-f]{40})$/.test(dataRef)) throw new Error('Invalid data ref');
-const BASE = `https://raw.githubusercontent.com/mv1rcus/overture-br-municipios/${dataRef}/data/`;
 const UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 const TIMEOUT_MS = 9000;
 const SLOW_MS = 3000;
@@ -50,23 +50,23 @@ function realWebsite(websites) {
   return null;
 }
 
-async function fetchJson(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(60000), headers: { 'user-agent': 'semsite-audit' } });
-  if (!res.ok) throw new Error(`falha ao baixar ${url}: HTTP ${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  const { gunzipSync } = await import('node:zlib');
-  const raw = buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf) : buf;
+const input = arg('data', 'data');
+async function readJson(file) {
+  if (!/^(manifest\.json|[0-9]{7}(?:\.index\.json|(?:--[0-9]{4,})?\.json\.gz))$/.test(file)) throw new Error('Invalid input filename');
+  const buf = await readFile(join(input,file));
+  const raw = buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf, { maxOutputLength: 32 * 1024 * 1024 }) : buf;
   return JSON.parse(raw.toString('utf8'));
 }
 
 async function cityRows(manifest, id) {
   const city = manifest.cities[id];
-  if (!city.partitioned) return fetchJson(`${BASE}${id}.json.gz`);
-  const index = await fetchJson(`${BASE}${id}.index.json`);
+  if (!city.partitioned) return readJson(`${id}.json.gz`);
+  const index = await readJson(`${id}.index.json`);
   const rows = [];
-  for (let i = 0; i < index.parts.length; i += 6) {
-    const group = await Promise.all(index.parts.slice(i, i + 6).map((p) => fetchJson(`${BASE}${p.file}`)));
-    for (const batch of group) rows.push(...batch);
+  for (const part of index.parts) {
+    if (typeof part.file !== 'string' || !part.file.startsWith(`${id}--`)) throw new Error('City index references another municipality');
+    const batch = await readJson(part.file);
+    for (const row of batch) rows.push(row);
   }
   return rows;
 }
@@ -141,6 +141,7 @@ function leadId(raw) {
 async function auditCity(manifest, id) {
   const city = manifest.cities[id];
   const rows = await cityRows(manifest, id);
+  if (!Array.isArray(rows) || rows.length !== city.count) throw new Error(`Incomplete Overture input for ${id}`);
   const targets = [];
   for (const r of rows) {
     const website = realWebsite(r.websites);
@@ -174,7 +175,7 @@ async function main() {
   const out = arg('out', '/tmp/audit-out');
   const { mkdir, writeFile } = await import('node:fs/promises');
   await mkdir(out, { recursive: true });
-  const manifest = await fetchJson(`${BASE}manifest.json`);
+  const manifest = await readJson('manifest.json');
   const only = arg('cities', null);
   let ids;
   if (only) {
@@ -187,6 +188,15 @@ async function main() {
       .sort((a, b) => b[1].bytes - a[1].bytes)
       .map(([id]) => id)
       .filter((_, i) => i % shards === shard);
+  }
+  if (process.argv.includes('--validate-input')) {
+    if (!only || !ids.length) throw new Error('Specify at least one known city for input validation');
+    for (const id of ids) {
+      const rows = await cityRows(manifest, id);
+      if (rows.length !== manifest.cities[id].count) throw new Error(`Record count differs for ${id}`);
+      console.log(JSON.stringify({ id, records: rows.length, websites: rows.filter(row => realWebsite(row.websites)).length }));
+    }
+    return;
   }
   console.log(`audit: ${ids.length} cidades neste shard`);
   const shotQueue = [];
