@@ -1,17 +1,18 @@
 name: Weekly bad-site audit (SemSite)
 on:
   schedule:
-    - cron: '0 6 * * 0' # domingo 6h UTC = 3h da manhã em Brasília
+    - cron: '0 6 * * 0'
   workflow_dispatch:
-permissions:
-  contents: write
+permissions: {}
 concurrency:
   group: site-audit
   cancel-in-progress: false
 jobs:
   audit:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 345
     strategy:
       fail-fast: false
       matrix:
@@ -20,68 +21,103 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: site-audit
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Audit websites live
-        run: node site-audit/audit.mjs --shard ${{ matrix.shard }} --shards 32 --out /tmp/audit-out
-      - name: Install headless browser
+      - name: Isolate untrusted site traffic from local services
         run: |
-          npm init -y >/dev/null 2>&1
+          sudo iptables -A OUTPUT -d 127.0.0.53/32 -p udp --dport 53 -j ACCEPT
+          sudo iptables -A OUTPUT -d 127.0.0.53/32 -p tcp --dport 53 -j ACCEPT
+          for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4; do
+            sudo iptables -A OUTPUT -d "$net" -j REJECT
+          done
+          for net in ::/96 ::ffff:0:0/96 64:ff9b::/96 fc00::/7 fe80::/10 ff00::/8; do
+            sudo ip6tables -A OUTPUT -d "$net" -j REJECT
+          done
+      - name: Audit websites
+        env:
+          AUDIT_DATA_REF: ${{ github.sha }}
+        run: node site-audit/audit.mjs --shard ${{ matrix.shard }} --shards 32 --out /tmp/audit-out
+      - name: Store city results before any screenshot work
+        uses: actions/upload-artifact@v4
+        with:
+          name: notes-${{ github.run_id }}-${{ matrix.shard }}
+          path: /tmp/audit-out/*.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Install headless browser
+        id: browser
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
           npm install playwright@1.49.1 --no-audit --no-fund
           npx playwright install --with-deps chromium
-      - name: Screenshot the worst sites
+      - name: Screenshot low-score sites
+        if: steps.browser.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 18
         run: node site-audit/shots.mjs --list /tmp/audit-out/shots.json --out /tmp/audit-out
-      - name: Publish shard branch
-        run: |
-          cd /tmp/audit-out
-          rm -f shots.json.bak
-          git init -q
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -A
-          git commit -qm "Audit shard ${{ matrix.shard }} ($(date -u +%F))"
-          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/audit-shard-${{ matrix.shard }}
+      - name: Store available screenshots
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots-${{ github.run_id }}-${{ matrix.shard }}
+          path: /tmp/audit-out/shots/
+          if-no-files-found: ignore
+          retention-days: 3
   combine:
     needs: audit
-    if: always()
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: site-audit
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Collect shard branches
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/audit-shards
+          pattern: '*-${{ github.run_id }}-*'
+      - name: Validate all lots and assemble the snapshot
+        env:
+          AUDIT_DATA_REF: ${{ github.sha }}
         run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          mkdir -p /tmp/audit-shards
-          found=0
-          for i in $(seq 0 31); do
-            if git fetch -q --depth 1 origin "refs/heads/audit-shard-$i:refs/remotes/shards/$i"; then
-              mkdir -p "/tmp/audit-shards/$i"
-              git --work-tree="/tmp/audit-shards/$i" checkout -q "refs/remotes/shards/$i" -- .
-              found=$((found+1))
-            fi
-          done
-          echo "shards encontrados: $found"
-          if [ "$found" -eq 0 ]; then echo "nenhum shard produziu saída; nada a publicar"; exit 0; fi
-      - name: Combine shards
-        run: node site-audit/combine.mjs --in /tmp/audit-shards --out /tmp/audit-combined
-      - name: Publish audit branch
+          curl --fail --silent --show-error --max-time 60 --retry 2 "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${AUDIT_DATA_REF}/data/manifest.json" -o /tmp/audit-source-manifest.json
+          node site-audit/combine.mjs --in /tmp/audit-shards --out /tmp/audit-combined --expected /tmp/audit-source-manifest.json --run-id "$GITHUB_RUN_ID" --shards 32
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-${{ github.run_id }}
+          path: /tmp/audit-combined
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: combine
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: snapshot-${{ github.run_id }}
+          path: /tmp/audit-combined
+      - name: Publish verified snapshot
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd /tmp/audit-combined
+          test -s manifest.json
           git init -q
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -A
-          git commit -qm "Weekly site audit $(date -u +%F)"
-          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/audit
-      - name: Clean up shard branches
-        run: |
-          for i in $(seq 0 31); do
-            git push -q "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" --delete "refs/heads/audit-shard-$i" || true
-          done
+          git add -- manifest.json cities
+          if test -d shots; then git add -- shots; fi
+          git commit -qm "Weekly site audit (run $GITHUB_RUN_ID)"
+          git -c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f' push --force "https://github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/audit
