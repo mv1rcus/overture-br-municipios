@@ -19,7 +19,11 @@
  * `cnpj` já existe no JSON de saída, sempre null por enquanto.
  */
 
-const BASE = 'https://raw.githubusercontent.com/mv1rcus/overture-br-municipios/main/data/';
+import { readWebsite } from './site-http.mjs';
+
+const dataRef = process.env.AUDIT_DATA_REF ?? 'main';
+if (!/^(main|[0-9a-f]{40})$/.test(dataRef)) throw new Error('Invalid data ref');
+const BASE = `https://raw.githubusercontent.com/mv1rcus/overture-br-municipios/${dataRef}/data/`;
 const UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 const TIMEOUT_MS = 9000;
 const SLOW_MS = 3000;
@@ -82,35 +86,15 @@ function copyrightYear(html) {
   return best;
 }
 
-async function readCapped(res) {
-  const reader = res.body?.getReader();
-  if (!reader) return '';
-  const chunks = [];
-  let size = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > BODY_CAP) { await reader.cancel(); break; }
-      chunks.push(value);
-    }
-  } catch { /* corpo truncado ainda serve para os testes de HTML */ }
-  finally { reader.releaseLock?.(); }
-  return new TextDecoder('utf-8', { fatal: false }).decode(Buffer.concat(chunks));
-}
-
 /** Testa um site ao vivo. Uma requisição HTTP; nunca lança — o pior caso vira "down". */
 async function auditSite(website) {
-  const insecure = /^http:\/\//i.test(website);
   const started = Date.now();
   try {
-    const res = await fetch(website, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+    const res = await readWebsite(website, {
+      timeout: TIMEOUT_MS, cap: BODY_CAP,
       headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'accept-language': 'pt-BR,pt;q=0.9,en;q=0.5' },
     });
-    const ms = Date.now() - started;
+    const ms = res.responseAt - started;
     if (res.status === 403 || res.status === 401 || res.status === 429) {
       // 403 costuma ser bloqueio a robô (WAF/Cloudflare), não site morto: não vira motivo de lead.
       return { score: null, verdict: 'blocked', reasons: ['O site bloqueou o teste automático (comum com proteção anti-robô). Confira manualmente antes de abordar.'], ms };
@@ -121,10 +105,10 @@ async function auditSite(website) {
     if (res.status >= 400) {
       return { score: 5, verdict: 'down', reasons: [`Site com erro (HTTP ${res.status}).`], ms };
     }
-    const html = await readCapped(res);
+    const { html } = res;
     const reasons = [];
     let penalty = 0;
-    if (insecure) { penalty += 25; reasons.push('Sem HTTPS: o navegador marca o site como "não seguro".'); }
+    if (res.protocol === 'http:') { penalty += 25; reasons.push('Sem HTTPS: o navegador marca o site como "não seguro".'); }
     if (ms > VERY_SLOW_MS) { penalty += 20; reasons.push(`Lento para abrir (${(ms / 1000).toFixed(1)}s — o ideal é menos de 3s).`); }
     else if (ms > SLOW_MS) { penalty += 15; reasons.push(`Lento para abrir (${(ms / 1000).toFixed(1)}s — o ideal é menos de 3s).`); }
     if (html) {
@@ -145,7 +129,7 @@ async function auditSite(website) {
     if (CERT_CODES.some((c) => String(code).includes(c))) {
       return { score: 30, verdict: 'bad', reasons: ['Certificado de segurança inválido ou vencido: o navegador mostra aviso de perigo antes de abrir.'], ms };
     }
-    const reason = e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'não respondeu em 9s' : 'não foi possível conectar';
+    const reason = e?.name === 'TimeoutError' || e?.name === 'AbortError' || e?.code === 'ABORT_ERR' ? 'não respondeu em 9s' : 'não foi possível conectar';
     return { score: 0, verdict: 'down', reasons: [`Site fora do ar (${reason}).`], ms: null };
   }
 }
@@ -207,6 +191,7 @@ async function main() {
   console.log(`audit: ${ids.length} cidades neste shard`);
   const shotQueue = [];
   let done = 0;
+  const failures = [];
   for (const id of ids) {
     const started = Date.now();
     try {
@@ -215,15 +200,17 @@ async function main() {
       // Prints só dos sites ruins MAS no ar (um site fora do ar nao tem o que fotografar).
       const bad = result.leads.filter((l) => l.verdict === 'bad').slice(0, SHOT_TOP);
       for (const [rank, l] of bad.entries()) {
-        shotQueue.push({ city: id, rank, website: l.website, shot: `shots/${id}/${leadId(l.id)}.jpg` });
+        shotQueue.push({ city: id, rank, id: l.id, website: l.website, shot: `shots/${id}/${leadId(l.id)}.jpg` });
       }
       done++;
       console.log(`[${done}/${ids.length}] ${result.name}-${result.uf}: ${result.leads.length} sites (${bad.length} ruins p/ print) em ${((Date.now() - started) / 1000).toFixed(0)}s`);
     } catch (e) {
+      failures.push(id);
       console.error(`cidade ${id} falhou: ${e?.message ?? e}`);
     }
   }
   await writeFile(`${out}/shots.json`, JSON.stringify(shotQueue));
+  if (failures.length) throw new Error(`${failures.length} cidades sem resultado; base anterior preservada.`);
   console.log(`audit: fim. ${shotQueue.length} prints na fila.`);
 }
 

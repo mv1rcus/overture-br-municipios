@@ -14,7 +14,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 
 const UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
-const CONCURRENCY = 8;
+const CONCURRENCY = 4;
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -26,7 +26,7 @@ const out = arg('out', '/tmp/audit-out');
 const queue = JSON.parse(await readFile(listPath, 'utf8'));
 console.log(`shots: ${queue.length} prints para tirar`);
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ chromiumSandbox: true });
 let done = 0;
 let cursor = 0;
 
@@ -36,7 +36,6 @@ async function worker() {
     isMobile: true,
     hasTouch: true,
     userAgent: UA,
-    ignoreHTTPSErrors: true, // o print mostra o que dá; o motivo "certificado" já está nos motivos
     deviceScaleFactor: 1,
   });
   const page = await context.newPage();
@@ -55,11 +54,11 @@ async function worker() {
       // Site não abriu no navegador: sem print. O card mostra os motivos em texto.
     }
   }
-  await context.close();
+  await context.close().catch(() => {});
 }
 
-await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-await browser.close();
+await Promise.allSettled(Array.from({ length: CONCURRENCY }, worker));
+await browser.close().catch(() => {});
 // Marca quais prints existem de fato, para o combine não referenciar imagem ausente.
 const existing = queue.filter((item) => existsSync(path.join(out, item.shot)));
 await writeFile(listPath, JSON.stringify(existing));
