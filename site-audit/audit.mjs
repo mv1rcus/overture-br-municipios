@@ -212,7 +212,8 @@ async function main() {
     try {
       const result = await auditCity(manifest, id);
       await writeFile(`${out}/${id}.json`, JSON.stringify(result));
-      const bad = result.leads.filter((l) => l.score !== null && l.score < 60).slice(0, SHOT_TOP);
+      // Prints primeiro dos sites ruins MAS no ar (um site fora do ar nao tem o que fotografar).
+      const bad = [...result.leads.filter((l) => l.verdict === 'bad'), ...result.leads.filter((l) => l.verdict === 'down')].slice(0, SHOT_TOP);
       for (const [rank, l] of bad.entries()) {
         shotQueue.push({ city: id, rank, website: l.website, shot: `shots/${id}/${leadId(l.id)}.jpg` });
       }
