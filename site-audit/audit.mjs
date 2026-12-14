@@ -20,6 +20,8 @@
  */
 
 const BASE = 'https://raw.githubusercontent.com/mv1rcus/overture-br-municipios/main/data/';
+// Cruzamento CNPJ (Fase 3): situação cadastral e natureza jurídica por lead, quando existe.
+const CROSS_BASE = 'https://raw.githubusercontent.com/mv1rcus/overture-br-municipios/cnpj-cross/';
 const UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 const TIMEOUT_MS = 9000;
 const SLOW_MS = 3000;
@@ -44,6 +46,15 @@ function realWebsite(websites) {
     } catch { /* valor inválido: ignora */ }
   }
   return null;
+}
+
+async function fetchCross(id) {
+  try {
+    const res = await fetch(`${CROSS_BASE}${id}.json.gz`, { signal: AbortSignal.timeout(30000) });
+    if (!res.ok) return {};
+    const { gunzipSync } = await import('node:zlib');
+    return JSON.parse(gunzipSync(Buffer.from(await res.arrayBuffer())).toString('utf8'));
+  } catch { return {}; }
 }
 
 async function fetchJson(url) {
@@ -157,6 +168,7 @@ function leadId(raw) {
 async function auditCity(manifest, id) {
   const city = manifest.cities[id];
   const rows = await cityRows(manifest, id);
+  const cross = await fetchCross(id);
   const targets = [];
   for (const r of rows) {
     const website = realWebsite(r.websites);
@@ -169,10 +181,12 @@ async function auditCity(manifest, id) {
       const i = cursor++;
       const { r, website } = targets[i];
       const a = await auditSite(website);
+      const c = cross[`ovt:${r.id}`] ?? null;
       leads[i] = {
         id: `ovt:${r.id}`, n: r.n, cat: r.cat ?? null,
         phone: r.phones?.[0] ?? null, address: r.address ?? '',
-        website, cnpj: null, // reservado: cruzamento CNPJ (negócio ativo) fica para a Fase 3
+        website,
+        cnpj: c?.cnpj ?? null, sit: c?.sit ?? null, nat: c?.nat ?? null, desde: c?.desde ?? null,
         ...a,
       };
     }
