@@ -1,0 +1,58 @@
+name: SemSite input and runner pilot (no publication)
+on:
+  push:
+    branches: [fix/audit-input-offline]
+    paths: [.github/workflows/semsite-offline-pilot.yml]
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            site-audit
+            data
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Read the pinned Overture files and verify record counts
+        run: node site-audit/audit.mjs --data data --validate-input --cities 3170701,1100015,3550308
+      - name: Verify one controlled public request in isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          runner_uid=$(id -u)
+          cleanup() {
+            sudo iptables -D OUTPUT -m owner --uid-owner "$runner_uid" -j SEMSITE4 || true
+            sudo ip6tables -D OUTPUT -m owner --uid-owner "$runner_uid" -j SEMSITE6 || true
+            sudo iptables -F SEMSITE4 || true
+            sudo ip6tables -F SEMSITE6 || true
+            sudo iptables -X SEMSITE4 || true
+            sudo ip6tables -X SEMSITE6 || true
+          }
+          trap cleanup EXIT
+          sudo iptables -N SEMSITE4
+          sudo ip6tables -N SEMSITE6
+          for proto in udp tcp; do
+            sudo iptables -A SEMSITE4 -d 127.0.0.53/32 -p "$proto" --dport 53 -j RETURN
+          done
+          for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4; do
+            sudo iptables -A SEMSITE4 -d "$net" -j REJECT
+          done
+          for net in ::/96 ::ffff:0:0/96 64:ff9b::/96 fc00::/7 fe80::/10 ff00::/8; do
+            sudo ip6tables -A SEMSITE6 -d "$net" -j REJECT
+          done
+          sudo iptables -I OUTPUT 1 -m owner --uid-owner "$runner_uid" -j SEMSITE4
+          sudo ip6tables -I OUTPUT 1 -m owner --uid-owner "$runner_uid" -j SEMSITE6
+          node --input-type=module <<'JS'
+          import { readWebsite } from './site-audit/site-http.mjs';
+          const result = await readWebsite('https://gg.semsite.workers.dev/', { timeout: 15000, cap: 16384, headers: { 'user-agent': 'SemSite runner smoke test' } });
+          if (result.status !== 200 || !result.html) throw new Error(`Unexpected response: ${result.status}`);
+          console.log(`SemSite public canary: HTTP ${result.status}`);
+          JS
+      - name: Confirm runner completion without artifact storage
+        run: echo 'Pinned Overture input and SemSite HTTPS canary passed.' >> "$GITHUB_STEP_SUMMARY"
