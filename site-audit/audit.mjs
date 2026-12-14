@@ -26,7 +26,7 @@ const SLOW_MS = 3000;
 const VERY_SLOW_MS = 6000;
 const BODY_CAP = 300 * 1024;
 const CONCURRENCY = Number(process.env.AUDIT_CONCURRENCY || 16);
-const SHOT_TOP = 10; // prints só dos piores sites de cada cidade (pedido do Marcus)
+const SHOT_TOP = 40; // prints de TODO site vivo com nota baixa na cidade (teto de segurança; pedido do Marcus)
 
 const SOCIAL_HOSTS = ['instagram.com', 'facebook.com', 'fb.com', 'wa.me', 'whatsapp.com', 'linktr.ee', 'tiktok.com', 'youtube.com', 'beacons.ai'];
 
@@ -212,8 +212,8 @@ async function main() {
     try {
       const result = await auditCity(manifest, id);
       await writeFile(`${out}/${id}.json`, JSON.stringify(result));
-      // Prints primeiro dos sites ruins MAS no ar (um site fora do ar nao tem o que fotografar).
-      const bad = [...result.leads.filter((l) => l.verdict === 'bad'), ...result.leads.filter((l) => l.verdict === 'down')].slice(0, SHOT_TOP);
+      // Prints só dos sites ruins MAS no ar (um site fora do ar nao tem o que fotografar).
+      const bad = result.leads.filter((l) => l.verdict === 'bad').slice(0, SHOT_TOP);
       for (const [rank, l] of bad.entries()) {
         shotQueue.push({ city: id, rank, website: l.website, shot: `shots/${id}/${leadId(l.id)}.jpg` });
       }

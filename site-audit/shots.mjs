@@ -32,7 +32,7 @@ let cursor = 0;
 
 async function worker() {
   const context = await browser.newContext({
-    viewport: { width: 375, height: 667 },
+    viewport: { width: 320, height: 568 },
     isMobile: true,
     hasTouch: true,
     userAgent: UA,
@@ -48,7 +48,7 @@ async function worker() {
       await mkdir(path.dirname(target), { recursive: true });
       await page.goto(item.website, { waitUntil: 'domcontentloaded', timeout: 20000 });
       await page.waitForTimeout(4000);
-      await page.screenshot({ type: 'jpeg', quality: 40, path: target });
+      await page.screenshot({ type: 'jpeg', quality: 35, path: target });
       done++;
       if (done % 100 === 0) console.log(`shots: ${done}/${queue.length}`);
     } catch {
