@@ -1,0 +1,55 @@
+name: Monthly CNPJ cross (SemSite)
+on:
+  schedule:
+    - cron: '0 9 16 * *' # dia 16, 9h UTC = 6h em Brasília (Receita publica o dump mensal em meados do mês)
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: cnpj-cross
+  cancel-in-progress: false
+jobs:
+  cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: site-audit
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install query engine
+        run: pip install duckdb==1.4.3
+      - name: Download Receita Federal open data (CNPJ)
+        run: |
+          mkdir -p /tmp/cnpj
+          cd /tmp/cnpj
+          BASES="https://dadosabertos.rfb.gov.br/CNPJ http://200.152.38.155/CNPJ"
+          for prefix in Empresas Estabelecimentos; do
+            for i in 0 1 2 3 4 5 6 7 8 9; do
+              f="${prefix}${i}.zip"
+              [ -s "$f" ] && continue
+              ok=""
+              for base in $BASES; do
+                echo "baixando $f de $base"
+                if curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 --connect-timeout 60 --max-time 1800 -C - -o "$f" "$base/$f"; then
+                  unzip -tqq "$f" >/dev/null 2>&1 && { ok=1; break; }
+                fi
+                rm -f "$f"
+              done
+              [ -n "$ok" ] || { echo "FALHA no download de $f"; exit 1; }
+            done
+          done
+          ls -la
+      - name: Cross leads with CNPJ data
+        run: python3 site-audit/cnpj-cross.py --out /tmp/cnpj-cross
+      - name: Publish cnpj-cross branch
+        run: |
+          cd /tmp/cnpj-cross
+          git init -q
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -qm "Monthly CNPJ cross $(date -u +%F)"
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/cnpj-cross
