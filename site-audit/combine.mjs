@@ -1,67 +1,62 @@
 #!/usr/bin/env node
-/**
- * Junta os shards da auditoria numa árvore só (branch `audit`), que o SemSite lê:
- *
- *   manifest.json            { release, generatedAt, totals, cities: { id: {...} } }
- *   cities/<id>.json.gz      { id, name, uf, checkedAt, leads: [...] }  (piores primeiro)
- *   shots/<id>/<lead>.jpg    print dos piores sites (quando o robô conseguiu abrir)
- *
- * Uso: node site-audit/combine.mjs --in <dir-com-os-shards> --out <dir-saida>
- * O diretório de entrada tem uma subpasta por shard, cada qual com <id>.json,
- * shots/... e shots.json (só os prints que existem de fato).
- */
-
-import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { copyFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 
-function arg(name, fallback) {
+function arg(name) {
   const i = process.argv.indexOf(`--${name}`);
-  return i >= 0 ? process.argv[i + 1] : fallback;
+  if (i < 0 || !process.argv[i + 1]) throw new Error(`Missing --${name}`);
+  return process.argv[i + 1];
 }
 
-const input = arg('in', '/tmp/audit-shards');
-const out = arg('out', '/tmp/audit-combined');
-
+const input = arg('in'), out = arg('out'), runId = arg('run-id');
+const shardCount = Number(arg('shards'));
+if (!/^\d+$/.test(runId) || !Number.isInteger(shardCount) || shardCount < 1 || shardCount > 100) throw new Error('Invalid run or lot count');
+const expected = JSON.parse(await readFile(arg('expected'), 'utf8'));
+const ids = Object.entries(expected.cities).sort((a, b) => b[1].bytes - a[1].bytes).map(([id]) => id);
+if (!ids.length || ids.some(id => !/^\d{7}$/.test(id))) throw new Error('Invalid municipality manifest');
+const entries = await readdir(input);
+const lots = Array.from({ length: shardCount }, (_, i) => `notes-${runId}-${i}`);
+if (lots.some(lot => !entries.includes(lot))) throw new Error('Missing lots for this run; snapshot not published');
 const totals = { sites: 0, down: 0, bad: 0, ok: 0, blocked: 0 };
 const cities = {};
-let generatedAt = null;
-
 await mkdir(path.join(out, 'cities'), { recursive: true });
-
-for (const shardDir of await readdir(input)) {
-  const dir = path.join(input, shardDir);
-  if (!existsSync(path.join(dir, 'shots.json'))) continue;
-  // Mapa de prints que existem: cidade -> leadId do site (pela ordem salva no audit).
-  const shotBySite = new Map();
-  for (const item of JSON.parse(await readFile(path.join(dir, 'shots.json'), 'utf8'))) {
-    shotBySite.set(`${item.city}|${item.website}`, item.shot);
-  }
-  for (const file of await readdir(dir)) {
-    if (!/^\d{7}\.json$/.test(file)) continue;
-    const city = JSON.parse(await readFile(path.join(dir, file), 'utf8'));
+let screenshots = 0;
+for (const [i, lot] of lots.entries()) {
+  const notes = path.join(input, lot);
+  const assigned = ids.filter((_, j) => j % shardCount === i);
+  const files = await readdir(notes);
+  const cityFiles = files.filter(file => /^\d{7}\.json$/.test(file));
+  if (cityFiles.length !== assigned.length || assigned.some(id => !cityFiles.includes(`${id}.json`))) throw new Error(`Incomplete or unexpected municipalities in lot ${i}`);
+  for (const id of assigned) {
+    const city = JSON.parse(await readFile(path.join(notes, `${id}.json`), 'utf8'));
+    if (city.id !== id || !Number.isFinite(Date.parse(city.checkedAt)) || !Array.isArray(city.leads)) throw new Error(`Invalid municipality output: ${id}`);
+    const info = { name: expected.cities[id].name, uf: expected.cities[id].uf, checkedAt: city.checkedAt, sites: city.leads.length, down: 0, bad: 0, ok: 0, blocked: 0, worst: null };
     for (const lead of city.leads) {
-      lead.shot = shotBySite.get(`${city.id}|${lead.website}`) ?? null;
+      if (!['down','bad','ok','blocked'].includes(lead.verdict) || (lead.score !== null && (!Number.isInteger(lead.score) || lead.score < 0 || lead.score > 100)) || typeof lead.id !== 'string') throw new Error(`Invalid result in municipality ${id}`);
+      info[lead.verdict]++;
+      totals[lead.verdict]++;
       totals.sites++;
-      totals[lead.verdict] = (totals[lead.verdict] ?? 0) + 1;
+      if (lead.score !== null) info.worst = Math.min(info.worst ?? 100, lead.score);
+      lead.shot = null;
+      if (lead.verdict !== 'bad') continue;
+      const filename = `${lead.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0,80)}.jpg`;
+      const source = path.join(input, `shots-${runId}-${i}`, id, filename);
+      const stat = await lstat(source).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+      if (!stat?.isFile() || stat.size < 5000 || stat.size > 300000) continue;
+      const image = await readFile(source);
+      if (image[0] !== 0xff || image[1] !== 0xd8 || image.at(-2) !== 0xff || image.at(-1) !== 0xd9) continue;
+      const dest = path.join(out, 'shots', id, filename);
+      await mkdir(path.dirname(dest), { recursive: true });
+      await copyFile(source, dest);
+      lead.shot = `shots/${id}/${filename}`;
+      screenshots++;
     }
-    cities[city.id] = {
-      name: city.name, uf: city.uf, sites: city.leads.length,
-      down: city.leads.filter((l) => l.verdict === 'down').length,
-      bad: city.leads.filter((l) => l.verdict === 'bad').length,
-      ok: city.leads.filter((l) => l.verdict === 'ok').length,
-      blocked: city.leads.filter((l) => l.verdict === 'blocked').length,
-      worst: city.leads.find((l) => l.score !== null)?.score ?? null,
-    };
-    if (!generatedAt || city.checkedAt > generatedAt) generatedAt = city.checkedAt;
-    await writeFile(path.join(out, 'cities', file.replace(/\.json$/, '.json.gz')), gzipSync(JSON.stringify(city), { level: 6 }));
+    cities[id] = info;
+    await writeFile(path.join(out, 'cities', `${id}.json.gz`), gzipSync(JSON.stringify(city), { level: 6 }));
   }
-  // Copia os prints deste shard.
-  const shotsDir = path.join(dir, 'shots');
-  if (existsSync(shotsDir)) await cp(shotsDir, path.join(out, 'shots'), { recursive: true });
 }
-
-const manifest = { release: 'weekly', generatedAt, totals, cities };
+if (!totals.sites) throw new Error('No websites audited; snapshot not published');
+const manifest = { release: expected.release, auditRunId: runId, generatedAt: new Date().toISOString(), expectedCities: ids.length, screenshots, totals, cities };
 await writeFile(path.join(out, 'manifest.json'), JSON.stringify(manifest));
-console.log(`combine: ${Object.keys(cities).length} cidades, ${totals.sites} sites (${totals.down} fora do ar, ${totals.bad} ruins)`);
+console.log(`Run ${runId}: ${ids.length} municipalities, ${totals.sites} website records, ${screenshots} screenshots`);
