@@ -25,7 +25,7 @@ const TIMEOUT_MS = 9000;
 const SLOW_MS = 3000;
 const VERY_SLOW_MS = 6000;
 const BODY_CAP = 300 * 1024;
-const CONCURRENCY = 16;
+const CONCURRENCY = Number(process.env.AUDIT_CONCURRENCY || 16);
 const SHOT_TOP = 10; // prints só dos piores sites de cada cidade (pedido do Marcus)
 
 const SOCIAL_HOSTS = ['instagram.com', 'facebook.com', 'fb.com', 'wa.me', 'whatsapp.com', 'linktr.ee', 'tiktok.com', 'youtube.com', 'beacons.ai'];
