@@ -1,0 +1,87 @@
+name: Weekly bad-site audit (SemSite)
+on:
+  schedule:
+    - cron: '0 6 * * 0' # domingo 6h UTC = 3h da manhã em Brasília
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: site-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: site-audit
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Audit websites live
+        run: node site-audit/audit.mjs --shard ${{ matrix.shard }} --shards 32 --out /tmp/audit-out
+      - name: Install headless browser
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm install playwright@1.49.1 --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Screenshot the worst sites
+        run: node site-audit/shots.mjs --list /tmp/audit-out/shots.json --out /tmp/audit-out
+      - name: Publish shard branch
+        run: |
+          cd /tmp/audit-out
+          rm -f shots.json.bak
+          git init -q
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -qm "Audit shard ${{ matrix.shard }} ($(date -u +%F))"
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/audit-shard-${{ matrix.shard }}
+  combine:
+    needs: audit
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: site-audit
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Collect shard branches
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          mkdir -p /tmp/audit-shards
+          found=0
+          for i in $(seq 0 31); do
+            if git fetch -q --depth 1 origin "refs/heads/audit-shard-$i:refs/remotes/shards/$i"; then
+              mkdir -p "/tmp/audit-shards/$i"
+              git --work-tree="/tmp/audit-shards/$i" checkout -q "refs/remotes/shards/$i" -- .
+              found=$((found+1))
+            fi
+          done
+          echo "shards encontrados: $found"
+          if [ "$found" -eq 0 ]; then echo "nenhum shard produziu saída; nada a publicar"; exit 0; fi
+      - name: Combine shards
+        run: node site-audit/combine.mjs --in /tmp/audit-shards --out /tmp/audit-combined
+      - name: Publish audit branch
+        run: |
+          cd /tmp/audit-combined
+          git init -q
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -qm "Weekly site audit $(date -u +%F)"
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/audit
+      - name: Clean up shard branches
+        run: |
+          for i in $(seq 0 31); do
+            git push -q "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" --delete "refs/heads/audit-shard-$i" || true
+          done
