@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { copyFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import { createWeeklyComparison } from './weekly-diff.mjs';
+import { BASELINE_PATH, publishedBaseline } from './weekly-baseline.mjs';
 
 function arg(name) {
   const i = process.argv.indexOf(`--${name}`);
@@ -18,6 +20,21 @@ if (!ids.length || ids.some(id => !/^\d{7}$/.test(id))) throw new Error('Invalid
 const entries = await readdir(input);
 const lots = Array.from({ length: shardCount }, (_, i) => `notes-${runId}-${i}`);
 if (lots.some(lot => !entries.includes(lot))) throw new Error('Missing lots for this run; snapshot not published');
+const generatedAt = new Date().toISOString();
+const decodeBaseline = bytes => JSON.parse(gunzipSync(bytes, { maxOutputLength: 64 * 1024 * 1024 }).toString('utf8'));
+let previous = null;
+if (process.argv.includes('--previous')) {
+  previous = decodeBaseline(await readFile(arg('previous')));
+} else {
+  try {
+    const bytes = await publishedBaseline();
+    if (bytes) previous = decodeBaseline(bytes);
+  } catch {
+    // A missing history must not interrupt the normal feed or claim zero changes.
+    console.warn('::warning::Weekly history unavailable; keeping the normal feed and starting a new baseline');
+  }
+}
+const weekly = createWeeklyComparison({ previous, release: expected.release, runId, generatedAt, ids });
 const totals = { sites: 0, down: 0, bad: 0, ok: 0, blocked: 0 };
 const cities = {};
 await mkdir(path.join(out, 'cities'), { recursive: true });
@@ -52,11 +69,14 @@ for (const [i, lot] of lots.entries()) {
       lead.shot = `shots/${id}/${filename}`;
       screenshots++;
     }
+    info.newThisWeek = weekly.markCity(id, city.leads);
+    city.auditRunId = runId;
     cities[id] = info;
     await writeFile(path.join(out, 'cities', `${id}.json.gz`), gzipSync(JSON.stringify(city), { level: 6 }));
   }
 }
 if (!totals.sites) throw new Error('No websites audited; snapshot not published');
-const manifest = { release: expected.release, auditRunId: runId, generatedAt: new Date().toISOString(), expectedCities: ids.length, screenshots, totals, cities };
+const manifest = { release: expected.release, auditRunId: runId, weeklyFormat: 1, generatedAt, weeklyComparison: weekly.summary(), expectedCities: ids.length, screenshots, totals, cities };
+await writeFile(path.join(out, BASELINE_PATH), gzipSync(JSON.stringify(weekly.baseline), { level: 6 }));
 await writeFile(path.join(out, 'manifest.json'), JSON.stringify(manifest));
 console.log(`Run ${runId}: ${ids.length} municipalities, ${totals.sites} website records, ${screenshots} screenshots`);
