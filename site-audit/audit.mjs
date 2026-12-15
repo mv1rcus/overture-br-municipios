@@ -100,7 +100,7 @@ async function auditSite(website) {
       return { score: null, verdict: 'blocked', reasons: ['O site bloqueou o teste automático (comum com proteção anti-robô). Confira manualmente antes de abordar.'], ms };
     }
     if (res.status === 404 || res.status === 410) {
-      return { score: 5, verdict: 'down', reasons: [`Página não encontrada (erro ${res.status}).`], ms };
+      return { score: 5, verdict: 'down', reasons: [`Página não encontrada (erro ${res.status}).`], ms, weeklyEvidence: `http-${res.status}` };
     }
     if (res.status >= 400) {
       return { score: 5, verdict: 'down', reasons: [`Site com erro (HTTP ${res.status}).`], ms };
@@ -108,11 +108,12 @@ async function auditSite(website) {
     const { html } = res;
     const reasons = [];
     let penalty = 0;
-    if (res.protocol === 'http:') { penalty += 25; reasons.push('Sem HTTPS: o navegador marca o site como "não seguro".'); }
+    let structuralPenalty = 0;
+    if (res.protocol === 'http:') { structuralPenalty += 25; penalty += 25; reasons.push('Sem HTTPS: o navegador marca o site como "não seguro".'); }
     if (ms > VERY_SLOW_MS) { penalty += 20; reasons.push(`Lento para abrir (${(ms / 1000).toFixed(1)}s — o ideal é menos de 3s).`); }
     else if (ms > SLOW_MS) { penalty += 15; reasons.push(`Lento para abrir (${(ms / 1000).toFixed(1)}s — o ideal é menos de 3s).`); }
     if (html) {
-      if (!/<meta[^>]+name=["']viewport["']/i.test(html)) { penalty += 25; reasons.push('Não abre direito no celular (layout de computador espremido na tela).'); }
+      if (!/<meta[^>]+name=["']viewport["']/i.test(html)) { structuralPenalty += 25; penalty += 25; reasons.push('Não abre direito no celular (layout de computador espremido na tela).'); }
       if (PARKED_RE.test(html)) { penalty += 35; reasons.push('Página em construção, manutenção ou domínio estacionado.'); }
       const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1]?.trim() ?? '';
       const host = new URL(website).hostname.replace(/^www\./, '');
@@ -122,12 +123,17 @@ async function auditSite(website) {
       if (year !== null && year < current - 1) { penalty += 10; reasons.push(`Desatualizado: rodapé com copyright de ${year}.`); }
     }
     const score = Math.max(0, 100 - penalty);
-    return { score, verdict: score < 60 ? 'bad' : 'ok', reasons, ms };
+    const verdict = score < 60 ? 'bad' : 'ok';
+    // Do not call latency or calendar-driven scoring a new defect.
+    const weeklyEvidence = res.status >= 200 && res.status < 300 && html
+      ? (verdict === 'ok' ? 'http-ok' : structuralPenalty > 40 ? 'structural-quality' : undefined)
+      : undefined;
+    return { score, verdict, reasons, ms, weeklyEvidence };
   } catch (e) {
     const ms = Date.now() - started;
     const code = e?.cause?.code ?? e?.code ?? '';
     if (CERT_CODES.some((c) => String(code).includes(c))) {
-      return { score: 30, verdict: 'bad', reasons: ['Certificado de segurança inválido ou vencido: o navegador mostra aviso de perigo antes de abrir.'], ms };
+      return { score: 30, verdict: 'bad', reasons: ['Certificado de segurança inválido ou vencido: o navegador mostra aviso de perigo antes de abrir.'], ms, weeklyEvidence: 'tls-certificate' };
     }
     const reason = e?.name === 'TimeoutError' || e?.name === 'AbortError' || e?.code === 'ABORT_ERR' ? 'não respondeu em 9s' : 'não foi possível conectar';
     return { score: 0, verdict: 'down', reasons: [`Site fora do ar (${reason}).`], ms: null };
