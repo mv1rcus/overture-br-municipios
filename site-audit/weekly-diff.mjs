@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 // Bump when identity, evidence or scoring rules used here change. Old baselines
 // then start a fresh comparison rather than manufacturing downgrades.
-const VERSION = 1;
+const VERSION = 2;
 const MAX_GAP_MS = 8 * 24 * 60 * 60 * 1000;
 const BAD_EVIDENCE = new Set(['tls-certificate', 'structural-quality']);
 const DOWN_EVIDENCE = new Set(['http-404', 'http-410']);
