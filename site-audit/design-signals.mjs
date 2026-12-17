@@ -1,6 +1,6 @@
 // High-confidence layout clues from the initial HTML. This is not a visual
 // verdict: the full CSS/JS may change how the page renders. No extra fetches.
-const TAG_ATTRS = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+const TAG_ATTRS = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/g;
 const START_TAG = /<([\w:-]+)\b(?:[^'"<>]|"[^"]*"|'[^']*')*>/gi;
 
 function attrs(tag) {

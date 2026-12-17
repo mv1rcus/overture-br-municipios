@@ -9,6 +9,7 @@ const score = (html, extra) => scorePage({ html, status: 200, protocol: 'https:'
 test('finds fixed-width layout independently of HTTPS and speed', () => {
   for (const html of [
     page('<meta content="width=980, initial-scale=1" name="Viewport">'),
+    page('<meta name=viewport content=width=980>'),
     page(responsive, '<main style="min-width:960px">Catálogo</main>'),
     page(responsive, '<div id=wrapper style="width:960px">Catálogo</div>'),
     page('', '<table role=presentation width=960><tr><td>Menu</td></tr></table>'),
