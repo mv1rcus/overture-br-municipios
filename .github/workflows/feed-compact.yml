@@ -1,0 +1,46 @@
+name: Compact feed files (SemSite)
+on:
+  workflow_run:
+    workflows: ["Weekly bad-site audit (SemSite)"]
+    types: [completed]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: feed-compact
+  cancel-in-progress: false
+jobs:
+  build:
+    # O robô republica o branch audit com force a cada rodada; esta action roda
+    # depois dele e recoloca os arquivos enxutos por cima (commit normal, sem force).
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: mv1rcus/semsite
+          ref: feat/demo-ia
+          path: semsite
+          persist-credentials: false
+      - name: Checkout audit data branch
+        run: git clone --depth 1 --branch audit https://github.com/${{ github.repository }}.git data
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install semsite tooling
+        run: cd semsite && npm ci --no-audit --no-fund --ignore-scripts
+      - name: Build compact feed files (fails = publish nothing, keep previous)
+        run: cd semsite && node --import tsx tools/build-feed.mts --data ../data
+      - name: Publish feed files on top of the audit branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd data
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- feed
+          if git diff --cached --quiet; then echo 'feed já atualizado'; exit 0; fi
+          git commit -qm "Compact SemSite feed (run $GITHUB_RUN_ID)"
+          git -c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f' push origin HEAD:audit
