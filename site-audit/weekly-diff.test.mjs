@@ -44,3 +44,13 @@ test('a valid comparison with no changes is different from no eligible compariso
     assert.equal(incompatible.summary(), null);
   }
 });
+
+test('new design rules do not make an older healthy site look newly degraded', () => {
+  const previous = baseline([lead('old-layout')]);
+  previous.version = 1;
+  const current = createWeeklyComparison({ ...options, previous });
+  const sites = [lead('old-layout', 'bad', 'structural-quality')];
+  assert.equal(current.markCity(city, sites), 0);
+  assert.equal(sites[0].newThisWeek, undefined);
+  assert.equal(current.summary(), null);
+});
