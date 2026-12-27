@@ -28,13 +28,19 @@ jobs:
         with:
           node-version: 22
       - name: Audit websites using the checked-out Overture snapshot
+        env:
+          AUDIT_CONCURRENCY: '32'
         run: bash site-audit/with-network-isolation.sh node site-audit/audit.mjs --data data --shard ${{ matrix.shard }} --shards 32 --out /tmp/audit-out
       - name: Store city results before any screenshot work
+        # Sobe sempre o que já foi auditado: se uma cidade falhar, o lote continua
+        # guardado e o combine é quem barra a publicação de uma base incompleta.
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: notes-${{ github.run_id }}-${{ matrix.shard }}
           path: /tmp/audit-out/*.json
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 3
       - name: Install headless browser
         id: browser
@@ -58,6 +64,9 @@ jobs:
           retention-days: 3
   combine:
     needs: audit
+    # Roda mesmo com lotes falhando: a validação do combine é o portão que impede
+    # publicar uma base incompleta.
+    if: ${{ !cancelled() }}
     permissions:
       contents: read
     runs-on: ubuntu-24.04

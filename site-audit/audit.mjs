@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { readWebsite } from './site-http.mjs';
 import { scorePage } from './score-page.mjs';
+import { planShards } from './shard-plan.mjs';
 
 const UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 const TIMEOUT_MS = 9000;
@@ -151,11 +152,9 @@ async function main() {
   } else {
     const shard = Number(arg('shard', '0'));
     const shards = Number(arg('shards', '1'));
-    // Cidades maiores primeiro, distribuídas em rodízio: equilibra os shards (SP fica sozinha no dela).
-    ids = Object.entries(manifest.cities)
-      .sort((a, b) => b[1].bytes - a[1].bytes)
-      .map(([id]) => id)
-      .filter((_, i) => i % shards === shard);
+    // Cidades maiores primeiro, cada uma no shard menos carregado (plano em shard-plan.mjs,
+    // o mesmo que o combine usa para validar os lotes).
+    ids = planShards(manifest.cities, shards)[shard];
   }
   if (process.argv.includes('--validate-input')) {
     if (!only || !ids.length) throw new Error('Specify at least one known city for input validation');
@@ -192,4 +191,15 @@ async function main() {
   console.log(`audit: fim. ${shotQueue.length} prints na fila.`);
 }
 
+// Um shard inteiro se perde se o processo terminar no meio da auditoria. O Node sai
+// com código 13 quando o event loop esvazia com uma espera pendente; aqui isso vira
+// uma falha explícita em vez de um lote vazio.
+let finished = false;
+process.on('beforeExit', () => {
+  if (finished) return;
+  console.error('audit: processo terminou antes de concluir (espera pendente); lote perdido.');
+  process.exit(1);
+});
+
 await main();
+finished = true;
