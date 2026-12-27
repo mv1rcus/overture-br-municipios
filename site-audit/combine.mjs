@@ -4,6 +4,7 @@ import path from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createWeeklyComparison } from './weekly-diff.mjs';
 import { BASELINE_PATH, publishedBaseline } from './weekly-baseline.mjs';
+import { planShards } from './shard-plan.mjs';
 
 function arg(name) {
   const i = process.argv.indexOf(`--${name}`);
@@ -37,11 +38,12 @@ if (process.argv.includes('--previous')) {
 const weekly = createWeeklyComparison({ previous, release: expected.release, runId, generatedAt, ids });
 const totals = { sites: 0, down: 0, bad: 0, ok: 0, blocked: 0 };
 const cities = {};
+const plan = planShards(expected.cities, shardCount);
 await mkdir(path.join(out, 'cities'), { recursive: true });
 let screenshots = 0;
 for (const [i, lot] of lots.entries()) {
   const notes = path.join(input, lot);
-  const assigned = ids.filter((_, j) => j % shardCount === i);
+  const assigned = plan[i];
   const files = await readdir(notes);
   const cityFiles = files.filter(file => /^\d{7}\.json$/.test(file));
   if (cityFiles.length !== assigned.length || assigned.some(id => !cityFiles.includes(`${id}.json`))) throw new Error(`Incomplete or unexpected municipalities in lot ${i}`);
