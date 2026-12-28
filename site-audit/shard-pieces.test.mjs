@@ -47,6 +47,9 @@ test('pieces of one municipality are merged back into a single city', () => {
     assert.equal(snapshot.cities['3550308'].checkedAt, '2026-12-27T20:10:00Z');
     const city = JSON.parse(gunzipSync(readFileSync(join(output, 'cities', '3550308.json.gz'))).toString('utf8'));
     assert.deepEqual(city.leads.map((lead) => lead.id), ['sp-c', 'sp-b', 'sp-a']);
+    // O feed do SemSite lê name/uf do arquivo da cidade: a junção não pode perdê-los.
+    assert.equal(city.name, 'São Paulo');
+    assert.equal(city.uf, 'SP');
   } finally { rmSync(work, { force: true, recursive: true }); }
 });
 

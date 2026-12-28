@@ -62,7 +62,7 @@ for (const [i, lot] of lots.entries()) {
   }
 }
 for (const [id, merged] of byCity) {
-  const city = { id, checkedAt: merged.checkedAt, leads: merged.leads };
+  const city = { id, name: expected.cities[id].name, uf: expected.cities[id].uf, checkedAt: merged.checkedAt, leads: merged.leads };
   const order = (lead) => (lead.score === null ? Number.POSITIVE_INFINITY : lead.score);
   city.leads.sort((a, b) => order(a) - order(b));
   const info = { name: expected.cities[id].name, uf: expected.cities[id].uf, checkedAt: city.checkedAt, sites: city.leads.length, down: 0, bad: 0, ok: 0, blocked: 0, worst: null };
