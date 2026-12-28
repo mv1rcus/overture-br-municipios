@@ -28,8 +28,8 @@ jobs:
         with:
           node-version: 22
       - name: Audit websites using the checked-out Overture snapshot
-        env:
-          AUDIT_CONCURRENCY: '32'
+        # Concorrência fica no padrão do audit.mjs (16): subir para 32 fez o runner
+        # estourar os 9s de espera em massa e marcou como "fora do ar" site que responde.
         run: bash site-audit/with-network-isolation.sh node site-audit/audit.mjs --data data --shard ${{ matrix.shard }} --shards 32 --out /tmp/audit-out
       - name: Store city results before any screenshot work
         # Sobe sempre o que já foi auditado: se uma cidade falhar, o lote continua
