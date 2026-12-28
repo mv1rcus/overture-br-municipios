@@ -4,7 +4,7 @@ import path from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createWeeklyComparison } from './weekly-diff.mjs';
 import { BASELINE_PATH, publishedBaseline } from './weekly-baseline.mjs';
-import { planShards } from './shard-plan.mjs';
+import { planShards, unitFileName } from './shard-plan.mjs';
 
 function arg(name) {
   const i = process.argv.indexOf(`--${name}`);
@@ -41,26 +41,44 @@ const cities = {};
 const plan = planShards(expected.cities, shardCount);
 await mkdir(path.join(out, 'cities'), { recursive: true });
 let screenshots = 0;
+// Cidade grande chega dividida em partes, e as partes caem em lotes diferentes:
+// primeiro junta tudo por município e só depois valida e grava, uma vez por cidade.
+const byCity = new Map();
 for (const [i, lot] of lots.entries()) {
   const notes = path.join(input, lot);
   const assigned = plan[i];
   const files = await readdir(notes);
-  const cityFiles = files.filter(file => /^\d{7}\.json$/.test(file));
-  if (cityFiles.length !== assigned.length || assigned.some(id => !cityFiles.includes(`${id}.json`))) throw new Error(`Incomplete or unexpected municipalities in lot ${i}`);
-  for (const id of assigned) {
-    const city = JSON.parse(await readFile(path.join(notes, `${id}.json`), 'utf8'));
-    if (city.id !== id || !Number.isFinite(Date.parse(city.checkedAt)) || !Array.isArray(city.leads)) throw new Error(`Invalid municipality output: ${id}`);
-    const info = { name: expected.cities[id].name, uf: expected.cities[id].uf, checkedAt: city.checkedAt, sites: city.leads.length, down: 0, bad: 0, ok: 0, blocked: 0, worst: null };
-    for (const lead of city.leads) {
-      if (!['down','bad','ok','blocked'].includes(lead.verdict) || (lead.score !== null && (!Number.isInteger(lead.score) || lead.score < 0 || lead.score > 100)) || typeof lead.id !== 'string') throw new Error(`Invalid result in municipality ${id}`);
-      info[lead.verdict]++;
-      totals[lead.verdict]++;
-      totals.sites++;
-      if (lead.score !== null) info.worst = Math.min(info.worst ?? 100, lead.score);
-      lead.shot = null;
-      if (lead.verdict !== 'bad') continue;
-      const filename = `${lead.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0,80)}.jpg`;
-      const source = path.join(input, `shots-${runId}-${i}`, id, filename);
+  const cityFiles = files.filter(file => /^\d{7}(?:--p\d+)?\.json$/.test(file));
+  const expectedFiles = assigned.map(unitFileName);
+  if (cityFiles.length !== expectedFiles.length || expectedFiles.some(file => !cityFiles.includes(file))) throw new Error(`Incomplete or unexpected municipalities in lot ${i}`);
+  for (const unit of assigned) {
+    const part = JSON.parse(await readFile(path.join(notes, unitFileName(unit)), 'utf8'));
+    if (part.id !== unit.id || !Number.isFinite(Date.parse(part.checkedAt)) || !Array.isArray(part.leads)) throw new Error(`Invalid municipality output: ${unit.id}`);
+    const entry = byCity.get(unit.id) ?? { checkedAt: part.checkedAt, leads: [], lots: [] };
+    if (Date.parse(part.checkedAt) > Date.parse(entry.checkedAt)) entry.checkedAt = part.checkedAt;
+    if (entry.lots.at(-1) !== i) entry.lots.push(i);
+    entry.leads.push(...part.leads);
+    byCity.set(unit.id, entry);
+  }
+}
+for (const [id, merged] of byCity) {
+  const city = { id, checkedAt: merged.checkedAt, leads: merged.leads };
+  const order = (lead) => (lead.score === null ? Number.POSITIVE_INFINITY : lead.score);
+  city.leads.sort((a, b) => order(a) - order(b));
+  const info = { name: expected.cities[id].name, uf: expected.cities[id].uf, checkedAt: city.checkedAt, sites: city.leads.length, down: 0, bad: 0, ok: 0, blocked: 0, worst: null };
+  for (const lead of city.leads) {
+    if (!['down','bad','ok','blocked'].includes(lead.verdict) || (lead.score !== null && (!Number.isInteger(lead.score) || lead.score < 0 || lead.score > 100)) || typeof lead.id !== 'string') throw new Error(`Invalid result in municipality ${id}`);
+    info[lead.verdict]++;
+    totals[lead.verdict]++;
+    totals.sites++;
+    if (lead.score !== null) info.worst = Math.min(info.worst ?? 100, lead.score);
+    lead.shot = null;
+    if (lead.verdict !== 'bad') continue;
+    const filename = `${lead.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0,80)}.jpg`;
+    let copied = false;
+    for (const lotIndex of merged.lots) {
+      if (copied) break;
+      const source = path.join(input, `shots-${runId}-${lotIndex}`, id, filename);
       const stat = await lstat(source).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
       if (!stat?.isFile() || stat.size < 5000 || stat.size > 300000) continue;
       const image = await readFile(source);
@@ -70,12 +88,13 @@ for (const [i, lot] of lots.entries()) {
       await copyFile(source, dest);
       lead.shot = `shots/${id}/${filename}`;
       screenshots++;
+      copied = true;
     }
-    info.newThisWeek = weekly.markCity(id, city.leads);
-    city.auditRunId = runId;
-    cities[id] = info;
-    await writeFile(path.join(out, 'cities', `${id}.json.gz`), gzipSync(JSON.stringify(city), { level: 6 }));
   }
+  info.newThisWeek = weekly.markCity(id, city.leads);
+  city.auditRunId = runId;
+  cities[id] = info;
+  await writeFile(path.join(out, 'cities', `${id}.json.gz`), gzipSync(JSON.stringify(city), { level: 6 }));
 }
 if (!totals.sites) throw new Error('No websites audited; snapshot not published');
 const manifest = { release: expected.release, auditRunId: runId, weeklyFormat: 1, generatedAt, weeklyComparison: weekly.summary(), expectedCities: ids.length, screenshots, totals, cities };

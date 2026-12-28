@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { readWebsite } from './site-http.mjs';
 import { scorePage } from './score-page.mjs';
-import { planShards } from './shard-plan.mjs';
+import { planShards, unitFileName } from './shard-plan.mjs';
 
 const UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 const TIMEOUT_MS = 9000;
@@ -107,15 +107,18 @@ function leadId(raw) {
   return String(raw).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80);
 }
 
-async function auditCity(manifest, id) {
+async function auditCity(manifest, id, piece = 0, pieces = 1) {
   const city = manifest.cities[id];
   const rows = await cityRows(manifest, id);
   if (!Array.isArray(rows) || rows.length !== city.count) throw new Error(`Incomplete Overture input for ${id}`);
-  const targets = [];
+  const all = [];
   for (const r of rows) {
     const website = realWebsite(r.websites);
-    if (website) targets.push({ r, website });
+    if (website) all.push({ r, website });
   }
+  // Cidade dividida em partes: cada parte audita 1/pieces dos sites, sempre os mesmos
+  // (por posição), então rodar de novo não muda quem entra em qual parte.
+  const targets = pieces === 1 ? all : all.filter((_, i) => i % pieces === piece);
   const leads = new Array(targets.length);
   let cursor = 0;
   async function worker() {
@@ -146,44 +149,48 @@ async function main() {
   await mkdir(out, { recursive: true });
   const manifest = await readJson('manifest.json');
   const only = arg('cities', null);
-  let ids;
+  let units;
   if (only) {
-    ids = only.split(',').map((s) => s.trim()).filter((id) => manifest.cities[id]);
+    units = only.split(',').map((s) => s.trim())
+      .filter((id) => manifest.cities[id])
+      .map((id) => ({ id, piece: 0, pieces: 1 }));
   } else {
     const shard = Number(arg('shard', '0'));
     const shards = Number(arg('shards', '1'));
-    // Cidades maiores primeiro, cada uma no shard menos carregado (plano em shard-plan.mjs,
-    // o mesmo que o combine usa para validar os lotes).
-    ids = planShards(manifest.cities, shards)[shard];
+    // Unidades maiores primeiro, cada uma no shard menos carregado (plano em shard-plan.mjs,
+    // o mesmo que o combine usa para validar os lotes). Cidade grande vira várias unidades.
+    units = planShards(manifest.cities, shards)[shard];
   }
   if (process.argv.includes('--validate-input')) {
-    if (!only || !ids.length) throw new Error('Specify at least one known city for input validation');
-    for (const id of ids) {
+    if (!only || !units.length) throw new Error('Specify at least one known city for input validation');
+    for (const { id } of units) {
       const rows = await cityRows(manifest, id);
       if (rows.length !== manifest.cities[id].count) throw new Error(`Record count differs for ${id}`);
       console.log(JSON.stringify({ id, records: rows.length, websites: rows.filter(row => realWebsite(row.websites)).length }));
     }
     return;
   }
-  console.log(`audit: ${ids.length} cidades neste shard`);
+  console.log(`audit: ${units.length} unidades neste shard (${new Set(units.map((u) => u.id)).size} cidades)`);
   const shotQueue = [];
   let done = 0;
   const failures = [];
-  for (const id of ids) {
+  for (const unit of units) {
+    const { id } = unit;
     const started = Date.now();
     try {
-      const result = await auditCity(manifest, id);
-      await writeFile(`${out}/${id}.json`, JSON.stringify(result));
+      const result = await auditCity(manifest, id, unit.piece, unit.pieces);
+      await writeFile(`${out}/${unitFileName(unit)}`, JSON.stringify(result));
       // Prints só dos sites ruins MAS no ar (um site fora do ar nao tem o que fotografar).
       const bad = result.leads.filter((l) => l.verdict === 'bad').slice(0, SHOT_TOP);
       for (const [rank, l] of bad.entries()) {
         shotQueue.push({ city: id, rank, id: l.id, website: l.website, shot: `shots/${id}/${leadId(l.id)}.jpg` });
       }
       done++;
-      console.log(`[${done}/${ids.length}] ${result.name}-${result.uf}: ${result.leads.length} sites (${bad.length} ruins p/ print) em ${((Date.now() - started) / 1000).toFixed(0)}s`);
+      const part = unit.pieces === 1 ? '' : ` parte ${unit.piece + 1}/${unit.pieces}`;
+      console.log(`[${done}/${units.length}] ${result.name}-${result.uf}${part}: ${result.leads.length} sites (${bad.length} ruins p/ print) em ${((Date.now() - started) / 1000).toFixed(0)}s`);
     } catch (e) {
-      failures.push(id);
-      console.error(`cidade ${id} falhou: ${e?.message ?? e}`);
+      failures.push(unitFileName(unit));
+      console.error(`cidade ${id} (parte ${unit.piece + 1}/${unit.pieces}) falhou: ${e?.message ?? e}`);
     }
   }
   await writeFile(`${out}/shots.json`, JSON.stringify(shotQueue));
